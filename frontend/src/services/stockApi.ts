@@ -1,7 +1,7 @@
 import type { OHLCV } from '../utils/calculations';
 import { stockCache } from './database';
 
-export type DataSource = 'yahoo' | 'cache' | 'unavailable';
+export type DataSource = 'yahoo' | 'stock-analysis' | 'qstate' | 'cache' | 'unavailable';
 export let lastDataSource: DataSource = 'unavailable';
 export const isDemoMode = false;
 
@@ -16,7 +16,7 @@ async function fetchFromYahoo(symbol: string, range: string = '1y'): Promise<OHL
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?interval=1d&range=${range}`;
   
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, { credentials:'omit', signal:AbortSignal.timeout(5500) });
     
     if (!response.ok) {
       console.warn(`[Yahoo] HTTP ${response.status} for ${symbol}`);
@@ -31,6 +31,7 @@ async function fetchFromYahoo(symbol: string, range: string = '1y'): Promise<OHL
     }
     
     const result = data.chart.result[0];
+    if (result.meta?.symbol?.toUpperCase()!==symbol || (result.meta.currency && result.meta.currency!=='USD')) return null;
     const timestamps: number[] = result.timestamp || [];
     const quote = result.indicators?.quote?.[0] as { open: (number | null)[]; high: (number | null)[]; low: (number | null)[]; close: (number | null)[]; volume: (number | null)[] } | undefined;
     
@@ -46,7 +47,7 @@ async function fetchFromYahoo(symbol: string, range: string = '1y'): Promise<OHL
       const close = quote.close?.[j];
       const volume = quote.volume?.[j];
       
-      if (open == null || high == null || low == null || close == null) continue;
+      if (open == null || high == null || low == null || close == null || volume == null) continue;
       
       ohlcv.push({
         date: date.toISOString().split('T')[0],
@@ -54,13 +55,12 @@ async function fetchFromYahoo(symbol: string, range: string = '1y'): Promise<OHL
         high,
         low,
         close,
-        volume: volume ?? 0,
+        volume,
       });
     }
     
     if (ohlcv.length >= 50) {
       console.log(`[Yahoo] Got ${ohlcv.length} bars for ${symbol}`);
-      lastDataSource = 'yahoo';
       return ohlcv;
     }
     
@@ -83,39 +83,97 @@ export const STOCK_UNIVERSES: StockUniverse[] = [
   { id: 'full-universe', name: 'Full Universe (80 stocks)', symbols: ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'NVDA', 'META', 'TSLA', 'AVGO', 'ADBE', 'CRM', 'CSCO', 'NFLX', 'AMD', 'QCOM', 'TXN', 'PEP', 'COST', 'MCD', 'ACN', 'ABBV', 'CMCSA', 'WMT', 'NKE', 'INTC', 'HON', 'INTU', 'AMAT', 'LRCX', 'BKNG', 'SBUX', 'MDLZ', 'ADP', 'REGN', 'VRTX', 'ISRG', 'GILD', 'KLAC', 'SNPS', 'ORLY', 'NXPI', 'MRNA', 'PANW', 'CRWD', 'ZS', 'DDOG', 'NET', 'OKTA', 'SNOW', 'PLTR', 'SMCI', 'COIN', 'RIVN', 'SOFI', 'PATH', 'U', 'BBAI', 'ENPH', 'FSLR', 'RUN', 'SQ', 'PYPL', 'HOOD', 'MRVL', 'ARM', 'DHR', 'TMO', 'ABT'] },
 ];
 
+const ROOT = 'https://samin110597-create.github.io/stock-truth-v2/';
+const day = 86400000;
+let clock: { until: number; result: Promise<string | null> } | undefined;
+
+async function json(url: string) {
+  try {
+    const r = await fetch(url, { credentials:'omit', cache:'no-store', signal:AbortSignal.timeout(5500) });
+    if (r.ok) return await r.json();
+  } catch { /* A failed provider must not stop the batch. */ }
+  return null;
+}
+
+// Use the same XNYS session schedule as Q-State, including early closes.
+// Leave 15 minutes for providers to publish the completed daily bar.
+async function cutoff(): Promise<string | null> {
+  const now = Date.now();
+  if (clock && now < clock.until) return clock.result;
+  const result = json(ROOT + 'data/calendar.json').then(c => {
+    const entries = Object.entries(c?.sessions || {}).filter(([d,v]) =>
+      /^\d{4}-\d\d-\d\d$/.test(d) && Array.isArray(v) && Number.isFinite(v[1]) &&
+      v[1]*1000 + 900000 <= now && v[1]*1000 >= now - 6*day &&
+      new Date(v[1]*1000).toISOString().slice(0,10) === d
+    );
+    return entries.map(([d])=>d).sort().at(-1) ?? null;
+  });
+  clock = { until:now + 60000, result };
+  return result;
+}
+
+function completed(bars: OHLCV[], expected: string | null): OHLCV[] | null {
+  if (!Array.isArray(bars)) return null;
+  // Without a calendar, exclude today's bar until after the latest normal close.
+  const limit = expected ?? new Date(Date.now() - (21*60+15)*60000).toISOString().slice(0,10);
+  if (bars.some(b=> !b || typeof b.date!=='string' || !Number.isFinite(Date.parse(b.date)))) return null;
+  const closed = bars.filter(b => b.date <= limit);
+  if (!validateOHLCV(closed)) return null;
+  const latest = closed[closed.length-1].date;
+  if (expected ? latest !== expected : Date.now()-Date.parse(latest)>5*day) return null;
+  return closed;
+}
+
+async function backup(symbol: string, expected: string | null): Promise<[OHLCV[],DataSource] | null> {
+  const ticker = encodeURIComponent(symbol);
+  for (const type of ['s','e']) {
+    const j = await json('https://api.stockanalysis.com/api/symbol/'+type+'/'+ticker+'/history');
+    if (!j || (j.symbol && j.symbol!==symbol) || (j.data?.symbol && j.data.symbol!==symbol)) continue;
+    const rows = Array.isArray(j.data) ? j.data : j.data?.data;
+    if (!Array.isArray(rows)) continue;
+    const bars: OHLCV[] = rows.map(b=>({date:b?.t,open:b?.o,high:b?.h,low:b?.l,close:b?.c,volume:b?.v}));
+    if (bars.length>1 && bars[0].date > bars[bars.length-1].date) bars.reverse();
+    const clean = completed(bars,expected);
+    if (clean) return [clean,'stock-analysis'];
+  }
+  const saved = await json(ROOT+'data/raw/'+ticker+'.json');
+  const frame = saved?.timeframes?.['1D'];
+  if (saved?.symbol!==symbol || !expected || frame?.status!=='COMPLETED BAR' ||
+      frame?.quality!=='PASS' || !Array.isArray(frame.bars) ||
+      !frame.bars.every((b:{complete:boolean;end_ts:number}) =>
+        b?.complete===true && Number.isFinite(b.end_ts) && b.end_ts*1000<=Date.now())) return null;
+  const clean = completed(frame.bars,expected);
+  return clean ? [clean,'qstate'] : null;
+}
+
 export async function fetchHistoricalData(
   symbol: string,
   _interval?: string,
   forceRefresh: boolean = false
 ): Promise<OHLCV[] | null> {
-  try {
-    if (!forceRefresh) {
-      const cached = await stockCache.getCachedData(symbol);
-      if (cached && validateOHLCV(cached.data as OHLCV[])) {
-        console.log(`[Cache] Hit for ${symbol}`);
-        lastDataSource = 'cache';
-        return cached.data as OHLCV[];
-      }
+  symbol = symbol.trim().toUpperCase();
+  lastDataSource = 'unavailable';
+  if (!/^[A-Z0-9][A-Z0-9.-]{0,14}$/.test(symbol)) return null;
+  const expected = await cutoff();
+  if (!forceRefresh && expected) {
+    const cached = await stockCache.getCachedData(symbol).catch(()=>null);
+    if (cached?.symbol === symbol) {
+      const checked = completed(cached.data as OHLCV[],expected);
+      if (checked) { lastDataSource='cache'; return checked; }
     }
-
-    console.log(`[Fetch] Fetching ${symbol} from Yahoo Finance...`);
-    const data = await fetchFromYahoo(symbol);
-
-    if (!data || !validateOHLCV(data)) {
-      console.warn(`[Fetch] Real market data unavailable for ${symbol}; no synthetic fallback will be generated.`);
-      lastDataSource = 'unavailable';
-      return null;
-    }
-
-    await stockCache.setCachedData(symbol, data);
-    console.log(`[Fetch] Got ${data.length} real bars for ${symbol}`);
-    lastDataSource = 'yahoo';
-    return data;
-  } catch (error) {
-    console.error(`[Fetch] Real market data error for ${symbol}:`, error);
-    lastDataSource = 'unavailable';
-    return null;
   }
+
+  const direct = await fetchFromYahoo(symbol);
+  let data = direct && completed(direct,expected);
+  let source: DataSource = 'yahoo';
+  if (!data) {
+    const replacement = await backup(symbol,expected);
+    if (!replacement) return null;
+    [data,source] = replacement;
+  }
+  await stockCache.setCachedData(symbol,data).catch(()=>undefined);
+  lastDataSource = source;
+  return data;
 }
 
 export async function fetchBatchHistoricalData(
@@ -136,18 +194,15 @@ export async function fetchBatchHistoricalData(
 }
 
 export function validateOHLCV(data: OHLCV[]): boolean {
-  if (!data || data.length < 50) return false;
-  
-  for (const bar of data) {
-    if (!bar.date || isNaN(bar.open) || isNaN(bar.high) || 
-        isNaN(bar.low) || isNaN(bar.close) || isNaN(bar.volume)) {
-      return false;
-    }
-    if (bar.high < bar.low || bar.close < 0 || bar.volume < 0) {
-      return false;
-    }
+  if (!Array.isArray(data) || data.length < 50) return false;
+  let previous = '';
+  for (const b of data) {
+    if (!b || typeof b.date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(b.date) ||
+        !Number.isFinite(Date.parse(b.date)) || new Date(b.date).toISOString().slice(0,10)!==b.date ||
+        b.date<=previous || ![b.open,b.high,b.low,b.close,b.volume].every(Number.isFinite) ||
+        b.low<=0 || b.low>Math.min(b.open,b.close) || b.high<Math.max(b.open,b.close) || b.volume<0) return false;
+    previous=b.date;
   }
-  
   return true;
 }
 

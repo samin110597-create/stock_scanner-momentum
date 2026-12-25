@@ -46,7 +46,9 @@ export default function ScannerControls() {
       }
       
       const scanResults: StockMetrics[] = [];
-      const filteredList: { symbol: string; reason: string }[] = [];
+      const filteredList: { symbol: string; reason: string }[] = universe.symbols
+        .filter(symbol => !dataMap.has(symbol))
+        .map(symbol => ({ symbol, reason: 'No usable daily history across sources' }));
       for (const [symbol, data] of Array.from(dataMap.entries())) {
         const { metrics, reason } = calculateMetrics(data, symbol, filters);
         if (metrics) {

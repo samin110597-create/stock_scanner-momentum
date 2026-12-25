@@ -69,19 +69,7 @@ function AppContent() {
               </a>
             </div>
             <div className="flex items-center gap-4 text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
-              <span>Data Sources:</span>
-              <span className="flex items-center gap-1">
-                <span style={{ color: 'var(--accent-green)' }}>●</span>
-                Yahoo Finance
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="opacity-50">○</span>
-                EODHD
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="opacity-50">○</span>
-                Twelve Data
-              </span>
+              <span>Daily history · Yahoo Finance → Stock Analysis → Q-State saved bars</span>
             </div>
           </div>
         </div>
