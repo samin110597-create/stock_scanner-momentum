@@ -163,6 +163,17 @@ export async function fetchHistoricalData(
     }
   }
 
+  // Reuse the terminal's dated history for the shared universe before contacting external feeds.
+  if (expected && !forceRefresh) {
+    const saved = await json(ROOT+'data/raw/'+encodeURIComponent(symbol)+'.json');
+    const frame = saved?.timeframes?.['1D'];
+    if (saved?.symbol===symbol && frame?.status==='COMPLETED BAR' && frame.quality==='PASS' &&
+        Array.isArray(frame.bars) && frame.bars.every((b:{complete:boolean;end_ts:number}) =>
+          b?.complete===true && Number.isFinite(b.end_ts) && b.end_ts*1000<=Date.now())) {
+      const clean = completed(frame.bars, expected);
+      if (clean) { lastDataSource='qstate';return clean; }
+    }
+  }
   const direct = await fetchFromYahoo(symbol);
   let data = direct && completed(direct,expected);
   let source: DataSource = 'yahoo';
