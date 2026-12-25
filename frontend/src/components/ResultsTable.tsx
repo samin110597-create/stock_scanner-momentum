@@ -1,3 +1,4 @@
+import { useSessionRanks } from '../hooks/useSessionRanks';
 import { useState } from 'react';
 import { useScannerStore } from '../store/scannerStore';
 import { ScanProgressSkeleton } from './ScanProgressSkeleton';
@@ -8,6 +9,7 @@ import { GlossaryPanel } from './GlossaryPanel';
 
 export default function ResultsTable() {
   const { results, selectedSymbol, setSelectedSymbol, progress, isLoading, filteredStocks } = useScannerStore();
+  const live=useSessionRanks(results);
   const [showGlossary, setShowGlossary] = useState(false);
 
   const getScoreColor = (score: number) => {
@@ -43,12 +45,13 @@ export default function ResultsTable() {
         </div>
       </div>
       
+      <p className="px-4 py-2 text-sm">{live.session} · Daily scores use closed candles. Quotes rotate while visible. Only complete, recent US comparisons receive an experimental GEX rank. The original order stays in place because the ETF test underperformed. <a href="https://algoxflow.com/api" rel="noreferrer" target="_blank">AlgoX Flow · CC BY 4.0</a></p>
       <div className="max-h-80 overflow-y-auto">
         <table className="w-full">
           <thead className="sticky top-0" style={{ backgroundColor: 'var(--bg-tertiary)' }}>
             <tr className="text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
               <th className="px-4 py-2 text-left font-medium">Symbol</th>
-              <th className="px-4 py-2 text-right font-medium">Price</th>
+              <th className="px-4 py-2 text-right font-medium">Close / session price</th><th className="px-4 py-2">GEX rank / score</th>
               <th className="px-4 py-2 text-center font-medium">
                 Score
                 <InfoTooltip term="Score">The Qullamaggie 20-point system. ADR (5pts), RS Momentum (4pts), EMA Alignment (7pts), Tightness (2pts), Volume Surge (2pts). Higher is better.</InfoTooltip>
@@ -76,7 +79,8 @@ export default function ResultsTable() {
                   {stock.symbol}
                 </td>
                 <td className="px-4 py-2 text-right font-mono">
-                  ${stock.price.toFixed(2)}
+                  ${stock.price.toFixed(2)} · {stock.date}<div className="text-xs">{live.rows.get(stock.symbol)?.quote}</div>
+                </td><td className="px-4 py-2 text-center">{live.rows.get(stock.symbol)?.rank ? <>#{live.rows.get(stock.symbol)?.rank} / {live.rows.get(stock.symbol)?.score?.toFixed(2)}</> : "—"}<div className="text-xs">{live.rows.get(stock.symbol)?.map}</div>
                 </td>
                 <td className="px-4 py-2 text-center">
                   <span className={`px-2 py-0.5 rounded-full text-xs font-mono ${getScoreColor(stock.score)}`}>

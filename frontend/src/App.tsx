@@ -69,7 +69,7 @@ function AppContent() {
               </a>
             </div>
             <div className="flex items-center gap-4 text-xs font-mono" style={{ color: 'var(--text-muted)' }}>
-              <span>Daily history · Yahoo Finance → Stock Analysis → Q-State saved bars</span>
+              <span>Daily history · Q-State saved bars · Yahoo Finance · Stock Analysis</span>
             </div>
           </div>
         </div>
