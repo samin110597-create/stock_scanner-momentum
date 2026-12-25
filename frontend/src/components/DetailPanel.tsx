@@ -190,7 +190,7 @@ export default function DetailPanel() {
             Selection Rationale
             <InfoTooltip term="Why This Stock">Breakdown of how each scoring factor contributed to this stock's rating. Bars show score received vs maximum possible per category.</InfoTooltip>
           </h3>
-          <SelectionRationale lineage={stock.lineage} />
+          <SelectionRationale lineage={stock.lineage} totalScore={stock.score} />
         </div>
       </div>
 
